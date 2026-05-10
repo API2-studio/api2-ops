@@ -1,0 +1,132 @@
+#compdef api2 ./scripts/api2
+
+local -a commands
+commands=(
+  "promote:Promote env data"
+  "export:Export table data"
+  "import:Import table data"
+  "rollback:Rollback latest snapshot"
+  "rollback_to:Rollback to selector"
+  "track_change:Track change event"
+  "env_status:Compare env drift"
+  "sync_database:Run DB sync"
+  "create_version:Create new version"
+  "raw:Send raw JSON payload"
+  "help:Show help"
+)
+
+local -a global_flags
+global_flags=(
+  '--base-url[Base URL]:url:_urls'
+  '--auth-header[HTTP auth header]:header:'
+  '--timeout[HTTP timeout in seconds]:seconds:'
+  '--help[Show help]'
+  '-h[Show help]'
+)
+
+local context state line
+_arguments -C $global_flags '1:command:->command' '*::arg:->args'
+
+case $state in
+  command)
+    _describe 'command' commands
+    return
+    ;;
+esac
+
+local cmd="${words[2]}"
+
+case "$cmd" in
+  promote)
+    _arguments \
+      '--from-env[Source environment]:env:(staging production)' \
+      '--to-env[Target environment]:env:(staging production)' \
+      '--version[Version]:version:(v1 v2 v3)' \
+      '--remote-node[Remote node]:node:' \
+      '--source-db-url[Source DB URL]:url:' \
+      '--payload[JSON payload]:json:' \
+      '--payload-file[JSON payload file]:file:_files'
+    ;;
+  export)
+    _arguments \
+      '--table[Table name]:table:' \
+      '--env[Environment]:env:(staging production)' \
+      '--version[Version]:version:(v1 v2 v3)' \
+      '--payload[JSON payload]:json:' \
+      '--payload-file[JSON payload file]:file:_files'
+    ;;
+  import)
+    _arguments \
+      '--table[Table name]:table:' \
+      '--env[Environment]:env:(staging production)' \
+      '--version[Version]:version:(v1 v2 v3)' \
+      '--data[Inline data JSON]:json:' \
+      '--data-file[Data JSON file]:file:_files' \
+      '--payload[JSON payload]:json:' \
+      '--payload-file[JSON payload file]:file:_files'
+    ;;
+  rollback)
+    _arguments \
+      '--table[Table name]:table:' \
+      '--env[Environment]:env:(staging production)' \
+      '--version[Version]:version:(v1 v2 v3)' \
+      '--payload[JSON payload]:json:' \
+      '--payload-file[JSON payload file]:file:_files'
+    ;;
+  rollback_to)
+    _arguments \
+      '--table[Table name]:table:' \
+      '--env[Environment]:env:(staging production)' \
+      '--version[Version]:version:(v1 v2 v3)' \
+      '--selector[Selector (e.g. latest)]:selector:' \
+      '--payload[JSON payload]:json:' \
+      '--payload-file[JSON payload file]:file:_files'
+    ;;
+  track_change)
+    _arguments \
+      '--table[Table name]:table:' \
+      '--env[Environment]:env:(staging production)' \
+      '--version[Version]:version:(v1 v2 v3)' \
+      '--change-type[Change type]:type:' \
+      '--source[Event source]:source:' \
+      '--details[Details JSON]:json:' \
+      '--details-file[Details JSON file]:file:_files' \
+      '--payload[JSON payload]:json:' \
+      '--payload-file[JSON payload file]:file:_files'
+    ;;
+  env_status)
+    _arguments \
+      '--left-env[Left environment]:env:(staging production)' \
+      '--right-env[Right environment]:env:(staging production)' \
+      '--version[Version]:version:(v1 v2 v3)' \
+      '--payload[JSON payload]:json:' \
+      '--payload-file[JSON payload file]:file:_files'
+    ;;
+  sync_database)
+    _arguments \
+      '--source-db-url[Source DB URL]:url:' \
+      '--dest-db-url[Destination DB URL]:url:' \
+      '--mode[Sync mode]:mode:' \
+      '--include-globals[Include globals]:bool:(true false)' \
+      '--dry-run[Dry run]:bool:(true false)' \
+      '--payload[JSON payload]:json:' \
+      '--payload-file[JSON payload file]:file:_files'
+    ;;
+  create_version)
+    _arguments \
+      '--env[Environment]:env:(staging production)' \
+      '--from-version[Source version]:version:(v1 v2 v3)' \
+      '--to-version[Target version]:version:(v1 v2 v3)' \
+      '--copy-data[Copy data]:bool:(true false)' \
+      '--if-exists[Conflict strategy]:strategy:' \
+      '--schema[Schema name]:schema:' \
+      '--payload[JSON payload]:json:' \
+      '--payload-file[JSON payload file]:file:_files'
+    ;;
+  raw)
+    _arguments \
+      '1:endpoint:(promote export import rollback rollback_to track_change env_status sync_database create_version)' \
+      '--payload[JSON payload]:json:' \
+      '--payload-file[JSON payload file]:file:_files'
+    ;;
+esac

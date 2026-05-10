@@ -1,0 +1,96 @@
+:root {
+  --rock-blue-600: #2d4aa5;
+  --rock-blue-700: #243d87;
+  --pickled-950: #0f1726;
+  --pickled-900: #152238;
+  --pickled-700: #2f3f58;
+  --pickled-400: #8ea4c7;
+  --surf-50: #f4f8ff;
+  --surf-200: #d6e3ff;
+  --surf-600: #4e6fa6;
+  --surf-700: #405d8d;
+  --bright-sun-600: #ffbf2f;
+  --bright-sun-700: #e5aa26;
+  --danger-600: #be2d39;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  color: #e8eefc;
+  background: radial-gradient(circle at top right, #1f3568 0%, var(--pickled-950) 58%);
+}
+
+.shell { min-height: 100vh; padding: 2rem; }
+.page { max-width: 1100px; margin: 0 auto; display: grid; gap: 1rem; }
+.hero h1 { margin: 0; font-size: 2rem; }
+.hero p { margin: 0.35rem 0 0; color: var(--pickled-400); }
+
+.ops-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.op-chip {
+  border: 1px solid var(--surf-600);
+  background: #10203b;
+  color: #d7e5ff;
+  padding: 0.45rem 0.75rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.op-chip.active {
+  background: var(--rock-blue-600);
+  border-color: var(--rock-blue-700);
+  color: #fff;
+}
+
+.card {
+  background: rgba(16, 32, 59, 0.82);
+  border: 1px solid var(--surf-600);
+  border-radius: 14px;
+  padding: 1rem;
+}
+.card.error { border-color: var(--danger-600); }
+
+h2, h3 { margin: 0 0 0.75rem; }
+label { display: block; margin-bottom: 0.5rem; color: var(--pickled-400); }
+textarea {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--surf-700);
+  background: var(--pickled-900);
+  color: #eaf2ff;
+  padding: 0.75rem;
+  font: 13px/1.4 "SFMono-Regular", Consolas, monospace;
+}
+button[type="submit"] {
+  margin-top: 0.75rem;
+  border: none;
+  border-radius: 10px;
+  background: var(--bright-sun-600);
+  color: #1e2533;
+  font-weight: 700;
+  padding: 0.6rem 0.95rem;
+  cursor: pointer;
+}
+button[type="submit"]:hover { background: var(--bright-sun-700); }
+pre {
+  margin: 0;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  background: var(--pickled-950);
+  border: 1px solid var(--pickled-700);
+  border-radius: 10px;
+  padding: 0.8rem;
+}
+ul { margin: 0; padding-left: 1.1rem; }
+li { margin: 0.25rem 0; }
+code { color: #a8d2ff; }
+
+@media (max-width: 640px) {
+  .shell { padding: 1rem; }
+  .hero h1 { font-size: 1.45rem; }
+}

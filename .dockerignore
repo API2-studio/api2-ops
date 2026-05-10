@@ -1,0 +1,7 @@
+.git
+.gitignore
+_build
+deps
+.elixir_ls
+.DS_Store
+*.log

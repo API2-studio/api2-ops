@@ -1,0 +1,64 @@
+# The directory Mix will write compiled artifacts to.
+/_build/
+
+# If you run "mix test --cover", coverage assets end up here.
+/cover/
+
+# The directory Mix downloads your dependencies sources to.
+/deps/
+
+# Where third-party dependencies like ExDoc output generated docs.
+/doc/
+
+# Ignore .fetch files in case you like to edit your project deps locally.
+/.fetch
+
+# If the VM crashes, it generates a dump, let's ignore it too.
+erl_crash.dump
+
+# Also ignore archive artifacts (built via "mix archive.build").
+*.ez
+
+# Ignore package tarball (built via "mix hex.build").
+dynamic-*.tar
+
+# Temporary files, for example, from tests.
+/tmp/
+
+# Ignore secrets and sensitive data
+/secrets/*
+
+# Ignore zookeeper data
+/zookeeper_data/*
+
+# Ignore kafka data
+/kafka_data/*
+
+/kafka_data/*.index
+/kafka_data/*.log
+/kafka_data/*.timeindex
+/kafka_data/*.txn
+/kafka_data/*.snapshot
+/kafka_data/*.kafkadata
+
+# Ignore redis data
+/redis_data/*
+
+# Ignore PostgreSQL data
+/postgres_data/*
+
+# Ignore RabbitMQ data
+/rabbitmq_data/*
+
+# Ignore Elasticsearch data
+/elasticsearch_data/*
+# Ignore Loki data
+/loki_data/*
+/loki/*
+
+# Ignore log files
+/log/* # Ignore log files in the root directory
+
+.env
+
+.DS_Store

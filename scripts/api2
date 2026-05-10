@@ -1,0 +1,380 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+BASE_URL="${API2_BASE_URL:-http://localhost}"
+AUTH_HEADER="${API2_AUTH_HEADER:-}"
+TIMEOUT="${API2_TIMEOUT:-60}"
+
+usage() {
+  cat <<'EOF'
+api2 - CLI for API2 sync endpoints
+
+Usage:
+  api2 [--base-url URL] [--auth-header "Header: value"] <command> [options]
+
+Commands:
+  promote
+  export
+  import
+  rollback
+  rollback_to
+  track_change
+  env_status
+  sync_database
+  create_version
+  raw
+
+Global options:
+  --base-url URL         Default: $API2_BASE_URL or http://localhost
+  --auth-header HEADER   Example: "Authorization: Bearer <token>"
+  --timeout SECONDS      Default: 60
+  -h, --help
+
+Common payload options:
+  --payload JSON         Send JSON directly (bypasses per-command flags)
+  --payload-file FILE    Read payload JSON from file
+
+Examples:
+  api2 --base-url http://ops.localhost env_status --left-env staging --right-env production --version v1
+  api2 promote --from-env staging --to-env production --version v1 --remote-node dynamic@staging --source-db-url postgres://postgres:po5tgre5@postgres_staging:5432/canopus_staging
+  api2 raw promote --payload '{"from_env":"staging","to_env":"production","version":"v1","remote_node":"dynamic@staging"}'
+EOF
+}
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+have_cmd() {
+  command -v "$1" >/dev/null 2>&1
+}
+
+json_escape() {
+  local s="${1:-}"
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  printf '%s' "$s"
+}
+
+kv_json() {
+  local key="$1"
+  local val="$2"
+  printf '"%s":"%s"' "$key" "$(json_escape "$val")"
+}
+
+bool_json() {
+  local key="$1"
+  local val="$2"
+  case "$val" in
+    true|false) printf '"%s":%s' "$key" "$val" ;;
+    *) die "invalid boolean for $key: $val (expected true|false)" ;;
+  esac
+}
+
+post_json() {
+  local endpoint="$1"
+  local payload="$2"
+  local url="${BASE_URL%/}/api/sync/${endpoint}"
+
+  local -a curl_args=(
+    -sS
+    -m "$TIMEOUT"
+    -H "Content-Type: application/json"
+    -X POST
+    "$url"
+    --data "$payload"
+  )
+
+  if [[ -n "$AUTH_HEADER" ]]; then
+    curl_args=(-sS -m "$TIMEOUT" -H "Content-Type: application/json" -H "$AUTH_HEADER" -X POST "$url" --data "$payload")
+  fi
+
+  local resp
+  resp="$(curl "${curl_args[@]}")"
+
+  if have_cmd jq; then
+    printf '%s\n' "$resp" | jq .
+  else
+    printf '%s\n' "$resp"
+  fi
+}
+
+parse_global_flags() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --base-url)
+        BASE_URL="${2:-}"; shift 2 ;;
+      --auth-header)
+        AUTH_HEADER="${2:-}"; shift 2 ;;
+      --timeout)
+        TIMEOUT="${2:-}"; shift 2 ;;
+      -h|--help)
+        usage; exit 0 ;;
+      *)
+        break ;;
+    esac
+  done
+  REM_ARGS=("$@")
+}
+
+read_payload_flags() {
+  PAYLOAD=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --payload)
+        PAYLOAD="${2:-}"; shift 2 ;;
+      --payload-file)
+        [[ -f "${2:-}" ]] || die "payload file not found: ${2:-}"
+        PAYLOAD="$(cat "$2")"; shift 2 ;;
+      *)
+        break ;;
+    esac
+  done
+  REM_ARGS=("$@")
+}
+
+cmd_raw() {
+  local endpoint="${1:-}"
+  [[ -n "$endpoint" ]] || die "raw requires endpoint name"
+  shift || true
+
+  read_payload_flags "$@"
+  set -- "${REM_ARGS[@]}"
+  [[ -n "$PAYLOAD" ]] || die "raw requires --payload or --payload-file"
+  post_json "$endpoint" "$PAYLOAD"
+}
+
+cmd_promote() {
+  local from_env="" to_env="" version="" remote_node="" source_db_url=""
+  read_payload_flags "$@"
+  set -- "${REM_ARGS[@]}"
+  if [[ -n "$PAYLOAD" ]]; then
+    post_json "promote" "$PAYLOAD"; return
+  fi
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --from-env) from_env="${2:-}"; shift 2 ;;
+      --to-env) to_env="${2:-}"; shift 2 ;;
+      --version) version="${2:-}"; shift 2 ;;
+      --remote-node) remote_node="${2:-}"; shift 2 ;;
+      --source-db-url) source_db_url="${2:-}"; shift 2 ;;
+      *) die "unknown option for promote: $1" ;;
+    esac
+  done
+
+  [[ -n "$from_env" && -n "$to_env" && -n "$version" && -n "$remote_node" ]] || die "promote requires --from-env --to-env --version --remote-node"
+  local payload
+  payload="{$(kv_json from_env "$from_env"),$(kv_json to_env "$to_env"),$(kv_json version "$version"),$(kv_json remote_node "$remote_node")"
+  if [[ -n "$source_db_url" ]]; then
+    payload+=",$(kv_json source_db_url "$source_db_url")"
+  fi
+  payload+="}"
+  post_json "promote" "$payload"
+}
+
+cmd_export() {
+  local table="" env="" version=""
+  read_payload_flags "$@"
+  set -- "${REM_ARGS[@]}"
+  if [[ -n "$PAYLOAD" ]]; then
+    post_json "export" "$PAYLOAD"; return
+  fi
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --table) table="${2:-}"; shift 2 ;;
+      --env) env="${2:-}"; shift 2 ;;
+      --version) version="${2:-}"; shift 2 ;;
+      *) die "unknown option for export: $1" ;;
+    esac
+  done
+  [[ -n "$table" && -n "$env" && -n "$version" ]] || die "export requires --table --env --version"
+  post_json "export" "{$(kv_json table "$table"),$(kv_json env "$env"),$(kv_json version "$version")}"
+}
+
+cmd_import() {
+  local table="" env="" version="" data=""
+  read_payload_flags "$@"
+  set -- "${REM_ARGS[@]}"
+  if [[ -n "$PAYLOAD" ]]; then
+    post_json "import" "$PAYLOAD"; return
+  fi
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --table) table="${2:-}"; shift 2 ;;
+      --env) env="${2:-}"; shift 2 ;;
+      --version) version="${2:-}"; shift 2 ;;
+      --data) data="${2:-}"; shift 2 ;;
+      --data-file) [[ -f "${2:-}" ]] || die "data file not found: ${2:-}"; data="$(cat "$2")"; shift 2 ;;
+      *) die "unknown option for import: $1" ;;
+    esac
+  done
+  [[ -n "$table" && -n "$env" && -n "$version" && -n "$data" ]] || die "import requires --table --env --version and --data/--data-file"
+  post_json "import" "{$(kv_json table "$table"),$(kv_json env "$env"),$(kv_json version "$version"),\"data\":$data}"
+}
+
+cmd_rollback() {
+  local table="" env="" version=""
+  read_payload_flags "$@"
+  set -- "${REM_ARGS[@]}"
+  if [[ -n "$PAYLOAD" ]]; then
+    post_json "rollback" "$PAYLOAD"; return
+  fi
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --table) table="${2:-}"; shift 2 ;;
+      --env) env="${2:-}"; shift 2 ;;
+      --version) version="${2:-}"; shift 2 ;;
+      *) die "unknown option for rollback: $1" ;;
+    esac
+  done
+  [[ -n "$table" && -n "$env" && -n "$version" ]] || die "rollback requires --table --env --version"
+  post_json "rollback" "{$(kv_json table "$table"),$(kv_json env "$env"),$(kv_json version "$version")}"
+}
+
+cmd_rollback_to() {
+  local table="" env="" version="" selector=""
+  read_payload_flags "$@"
+  set -- "${REM_ARGS[@]}"
+  if [[ -n "$PAYLOAD" ]]; then
+    post_json "rollback_to" "$PAYLOAD"; return
+  fi
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --table) table="${2:-}"; shift 2 ;;
+      --env) env="${2:-}"; shift 2 ;;
+      --version) version="${2:-}"; shift 2 ;;
+      --selector) selector="${2:-}"; shift 2 ;;
+      *) die "unknown option for rollback_to: $1" ;;
+    esac
+  done
+  [[ -n "$table" && -n "$env" && -n "$version" && -n "$selector" ]] || die "rollback_to requires --table --env --version --selector"
+  post_json "rollback_to" "{$(kv_json table "$table"),$(kv_json env "$env"),$(kv_json version "$version"),$(kv_json selector "$selector")}"
+}
+
+cmd_track_change() {
+  local table="" env="" version="" change_type="manual" source="api2" details="{}"
+  read_payload_flags "$@"
+  set -- "${REM_ARGS[@]}"
+  if [[ -n "$PAYLOAD" ]]; then
+    post_json "track_change" "$PAYLOAD"; return
+  fi
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --table) table="${2:-}"; shift 2 ;;
+      --env) env="${2:-}"; shift 2 ;;
+      --version) version="${2:-}"; shift 2 ;;
+      --change-type) change_type="${2:-}"; shift 2 ;;
+      --source) source="${2:-}"; shift 2 ;;
+      --details) details="${2:-}"; shift 2 ;;
+      --details-file) [[ -f "${2:-}" ]] || die "details file not found: ${2:-}"; details="$(cat "$2")"; shift 2 ;;
+      *) die "unknown option for track_change: $1" ;;
+    esac
+  done
+  [[ -n "$table" && -n "$env" && -n "$version" ]] || die "track_change requires --table --env --version"
+  post_json "track_change" "{$(kv_json table "$table"),$(kv_json env "$env"),$(kv_json version "$version"),$(kv_json change_type "$change_type"),$(kv_json source "$source"),\"details\":$details}"
+}
+
+cmd_env_status() {
+  local left_env="" right_env="" version=""
+  read_payload_flags "$@"
+  set -- "${REM_ARGS[@]}"
+  if [[ -n "$PAYLOAD" ]]; then
+    post_json "env_status" "$PAYLOAD"; return
+  fi
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --left-env) left_env="${2:-}"; shift 2 ;;
+      --right-env) right_env="${2:-}"; shift 2 ;;
+      --version) version="${2:-}"; shift 2 ;;
+      *) die "unknown option for env_status: $1" ;;
+    esac
+  done
+  [[ -n "$left_env" && -n "$right_env" && -n "$version" ]] || die "env_status requires --left-env --right-env --version"
+  post_json "env_status" "{$(kv_json left_env "$left_env"),$(kv_json right_env "$right_env"),$(kv_json version "$version")}"
+}
+
+cmd_sync_database() {
+  local source_db_url="" dest_db_url="" mode="" include_globals="" dry_run=""
+  read_payload_flags "$@"
+  set -- "${REM_ARGS[@]}"
+  if [[ -n "$PAYLOAD" ]]; then
+    post_json "sync_database" "$PAYLOAD"; return
+  fi
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --source-db-url) source_db_url="${2:-}"; shift 2 ;;
+      --dest-db-url) dest_db_url="${2:-}"; shift 2 ;;
+      --mode) mode="${2:-}"; shift 2 ;;
+      --include-globals) include_globals="${2:-}"; shift 2 ;;
+      --dry-run) dry_run="${2:-}"; shift 2 ;;
+      *) die "unknown option for sync_database: $1" ;;
+    esac
+  done
+  [[ -n "$source_db_url" && -n "$dest_db_url" ]] || die "sync_database requires --source-db-url --dest-db-url"
+  local payload
+  payload="{$(kv_json source_db_url "$source_db_url"),$(kv_json dest_db_url "$dest_db_url")"
+  [[ -n "$mode" ]] && payload+=",$(kv_json mode "$mode")"
+  [[ -n "$include_globals" ]] && payload+=",$(bool_json include_globals "$include_globals")"
+  [[ -n "$dry_run" ]] && payload+=",$(bool_json dry_run "$dry_run")"
+  payload+="}"
+  post_json "sync_database" "$payload"
+}
+
+cmd_create_version() {
+  local env="" from_version="" to_version="" copy_data="" if_exists="" schema=""
+  read_payload_flags "$@"
+  set -- "${REM_ARGS[@]}"
+  if [[ -n "$PAYLOAD" ]]; then
+    post_json "create_version" "$PAYLOAD"; return
+  fi
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --env) env="${2:-}"; shift 2 ;;
+      --from-version) from_version="${2:-}"; shift 2 ;;
+      --to-version) to_version="${2:-}"; shift 2 ;;
+      --copy-data) copy_data="${2:-}"; shift 2 ;;
+      --if-exists) if_exists="${2:-}"; shift 2 ;;
+      --schema) schema="${2:-}"; shift 2 ;;
+      *) die "unknown option for create_version: $1" ;;
+    esac
+  done
+  [[ -n "$env" && -n "$from_version" && -n "$to_version" ]] || die "create_version requires --env --from-version --to-version"
+  local payload
+  payload="{$(kv_json env "$env"),$(kv_json from_version "$from_version"),$(kv_json to_version "$to_version")"
+  [[ -n "$copy_data" ]] && payload+=",$(bool_json copy_data "$copy_data")"
+  [[ -n "$if_exists" ]] && payload+=",$(kv_json if_exists "$if_exists")"
+  [[ -n "$schema" ]] && payload+=",$(kv_json schema "$schema")"
+  payload+="}"
+  post_json "create_version" "$payload"
+}
+
+main() {
+  parse_global_flags "$@"
+  set -- "${REM_ARGS[@]}"
+  local cmd="${1:-}"
+  [[ -n "$cmd" ]] || { usage; exit 1; }
+  shift || true
+
+  case "$cmd" in
+    promote) cmd_promote "$@" ;;
+    export) cmd_export "$@" ;;
+    import) cmd_import "$@" ;;
+    rollback) cmd_rollback "$@" ;;
+    rollback_to) cmd_rollback_to "$@" ;;
+    track_change) cmd_track_change "$@" ;;
+    env_status) cmd_env_status "$@" ;;
+    sync_database) cmd_sync_database "$@" ;;
+    create_version) cmd_create_version "$@" ;;
+    raw) cmd_raw "$@" ;;
+    -h|--help|help) usage ;;
+    *) die "unknown command: $cmd" ;;
+  esac
+}
+
+main "$@"

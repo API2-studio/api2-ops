@@ -15,6 +15,7 @@ defmodule Api2Web.SyncController do
       |> maybe_put(params, "schema_sync_dry_run", :schema_sync_dry_run)
       |> maybe_put(params, "schema", :schema)
       |> maybe_put(params, "source_db_url", :source_db_url)
+      |> maybe_put(params, "post_promotion_rpc_node", :post_promotion_rpc_node)
 
     json(conn, wrap(Api2Promotion.promote(from_env, to_env, version, remote_node, opts)))
   rescue

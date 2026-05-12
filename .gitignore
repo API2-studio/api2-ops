@@ -60,5 +60,8 @@ dynamic-*.tar
 /log/* # Ignore log files in the root directory
 
 .env
-
+.env.ops
+.env.local
+.env.staging
+.env.production
 .DS_Store

@@ -303,3 +303,39 @@ Api2Promotion.create_version("dev", "v0", "v1",
 3. Deterministic behavior by explicit version/environment scoping.
 4. Auditability through promotion logs and predictable operation traces.
 5. Testable workflows (promotion success, partial failures, rollback correctness).
+
+## Post-Promotion Rebuild And Cache Hooks
+
+`Api2Promotion.Coordinator.promote_env/5` now runs dependency-aware post-promotion hooks based on successfully promoted logical tables.
+
+Trigger rules:
+
+- `tables` -> `rebuild_tables`, `refresh_tables_cache`, `recompile_table_view_schemas`
+- `views` -> `rebuild_views`, `refresh_views_cache`, `recompile_table_view_schemas`
+- `endpoints` -> `rebuild_endpoints`, `refresh_endpoints_cache`
+- `channels` -> `rebuild_channels`, `refresh_channels_cache`
+
+Configure callbacks in runtime config:
+
+```elixir
+config :api2_promotion, :post_promotion_actions,
+  rebuild_tables: [{MyRuntime, :rebuild_tables, []}],
+  refresh_tables_cache: [{MyRuntime, :refresh_tables_cache, []}],
+  recompile_table_view_schemas: [{MyRuntime, :recompile_table_view_schemas, []}],
+  rebuild_views: [{MyRuntime, :rebuild_views, []}],
+  refresh_views_cache: [{MyRuntime, :refresh_views_cache, []}],
+  rebuild_endpoints: [{MyRuntime, :rebuild_endpoints, []}],
+  refresh_endpoints_cache: [{MyRuntime, :refresh_endpoints_cache, []}],
+  rebuild_channels: [{MyRuntime, :rebuild_channels, []}],
+  refresh_channels_cache: [{MyRuntime, :refresh_channels_cache, []}]
+```
+
+Each callback gets one context map argument:
+
+- `promoted_tables`
+- `from_env`
+- `to_env`
+- `version`
+- `promote_opts`
+
+Promotion summary now includes `post_promotion` details.

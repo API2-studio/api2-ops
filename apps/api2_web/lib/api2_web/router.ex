@@ -10,10 +10,15 @@ defmodule Api2Web.Router do
     plug :put_root_layout, {Api2Web.Layouts, :root}
     plug :protect_from_forgery
     plug :put_secure_browser_headers
+    plug Api2Web.Plugs.LicenseEnforcer
   end
 
   pipeline :api do
     plug :accepts, ["json"]
+  end
+
+  pipeline :licensed_api do
+    plug Api2Web.Plugs.LicenseEnforcer
   end
 
   scope "/", Api2Web do
@@ -22,8 +27,14 @@ defmodule Api2Web.Router do
     live "/", DashboardLive, :index
   end
 
-  scope "/api/sync", Api2Web do
+  scope "/api", Api2Web do
     pipe_through :api
+
+    get "/license/status", LicenseController, :status
+  end
+
+  scope "/api/sync", Api2Web do
+    pipe_through [:api, :licensed_api]
 
     post "/promote", SyncController, :promote
     post "/export", SyncController, :export

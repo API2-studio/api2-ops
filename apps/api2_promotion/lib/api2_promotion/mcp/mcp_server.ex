@@ -228,7 +228,8 @@ defmodule Api2Promotion.MCP.MCPServer do
         "remote_node" => %{"type" => "string"},
         "schema_sync" => %{"type" => "boolean"},
         "schema_sync_dry_run" => %{"type" => "boolean"},
-        "schema" => %{"type" => "string"}
+        "schema" => %{"type" => "string"},
+        "post_promotion_rpc_node" => %{"type" => "string"}
       }
     }
   end

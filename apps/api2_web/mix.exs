@@ -20,6 +20,7 @@ defmodule Api2Web.MixProject do
 
   defp deps do
     [
+      {:api2_core, in_umbrella: true},
       {:api2_promotion, in_umbrella: true},
       {:phoenix, "~> 1.7.14"},
       {:phoenix_live_view, "~> 0.20.17"},

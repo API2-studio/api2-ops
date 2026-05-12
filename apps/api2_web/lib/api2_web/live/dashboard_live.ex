@@ -138,7 +138,8 @@ defmodule Api2Web.DashboardLive do
       "to_env" => "production",
       "version" => "v1",
       "remote_node" => "dynamic@staging",
-      "source_db_url" => "postgres://postgres:po5tgre5@postgres_staging:5432/canopus_staging"
+      "source_db_url" => "postgres://postgres:po5tgre5@postgres_staging:5432/canopus_staging",
+      "post_promotion_rpc_node" => "production"
     }, pretty: true)
   end
 

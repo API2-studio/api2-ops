@@ -196,6 +196,8 @@ services:
       dockerfile: Dockerfile
     container_name: api2_ops
     hostname: ops
+    env_file:
+      - .env.ops
     environment:
       MIX_ENV: prod
       NODE_NAME: ops

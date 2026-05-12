@@ -68,9 +68,11 @@ defmodule Api2Promotion.ChangeTracker do
   end
 
   defp event_summary(table, env, version) do
+    presence = table_presence(table, env, version)
+
     case records_summary(table, env, version) do
       {:ok, summary} ->
-        summary
+        Map.merge(summary, presence)
 
       _ ->
         stats =
@@ -79,12 +81,23 @@ defmodule Api2Promotion.ChangeTracker do
           |> select([e], %{count: count(e.id), last_change_at: max(e.inserted_at)})
           |> Repo.one()
 
-        %{changes: stats.count || 0, last_change_at: stats.last_change_at}
+        %{
+          changes: stats.count || 0,
+          last_change_at: stats.last_change_at,
+          table_exists: presence.table_exists,
+          table_row_count: presence.table_row_count
+        }
     end
   end
 
   defp ahead_env(left_env, left, right_env, right) do
     cond do
+      left.table_exists && !right.table_exists ->
+        left_env
+
+      right.table_exists && !left.table_exists ->
+        right_env
+
       left.last_change_at && right.last_change_at && DateTime.compare(left.last_change_at, right.last_change_at) == :gt ->
         left_env
 
@@ -97,17 +110,72 @@ defmodule Api2Promotion.ChangeTracker do
       right.changes > left.changes ->
         right_env
 
+      left.table_row_count > right.table_row_count ->
+        left_env
+
+      right.table_row_count > left.table_row_count ->
+        right_env
+
       true ->
         "even"
     end
   end
 
+  defp table_presence(table, env, version) do
+    candidates = candidate_table_names(table, env, version)
+
+    case Enum.find(candidates, &table_exists?/1) do
+      nil ->
+        %{table_exists: false, table_row_count: 0}
+
+      table_name ->
+        %{table_exists: true, table_row_count: table_row_count(table_name)}
+    end
+  end
+
+  defp candidate_table_names(table, env, version) do
+    table = to_string(table)
+    env = to_string(env)
+    version = to_string(version)
+
+    ["#{table}_#{env}_#{version}"]
+    |> Kernel.++(env_alias_candidates(table, env, version))
+    |> Kernel.++(["#{table}_#{env}", "#{table}_#{version}", "#{table}"])
+    |> Enum.uniq()
+  end
+
+  defp env_alias_candidates(table, env, version) do
+    case env do
+      "staging" -> ["#{table}_dev_#{version}"]
+      "production" -> ["#{table}_prod_#{version}"]
+      _ -> []
+    end
+  end
+
+  defp table_exists?(table_name) do
+    case SQL.query(Repo, "SELECT to_regclass($1)", ["public.#{table_name}"]) do
+      {:ok, %{rows: [[nil]]}} -> false
+      {:ok, _} -> true
+      {:error, _} -> false
+    end
+  end
+
+  defp table_row_count(table_name) do
+    sql = "SELECT COUNT(*) FROM #{quote_identifier(table_name)}"
+
+    case SQL.query(Repo, sql, []) do
+      {:ok, %{rows: [[count]]}} when is_integer(count) -> count
+      _ -> 0
+    end
+  end
+
   defp tables_for_env(env, version) do
     from_meta = TableMeta.tables_for_env_version(env, version)
+    from_catalog = TableMeta.catalog_tables()
     from_discovery = TableMeta.discover_tables_for_env_version(env, version)
     from_records = records_tables(env, version)
 
-    TableMeta.sanitize_table_names(from_meta ++ from_discovery ++ from_records)
+    TableMeta.sanitize_table_names(from_meta ++ from_catalog ++ from_discovery ++ from_records)
   end
 
   defp records_tables(env, version) do

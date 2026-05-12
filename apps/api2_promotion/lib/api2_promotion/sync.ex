@@ -20,6 +20,19 @@ defmodule Api2Promotion.Sync do
   end
 
   @doc """
+  Resolves the physical source table for a logical table/environment/version.
+
+  This is a lightweight preflight check used by promotion planners to ensure
+  a source table actually exists before attempting export/import.
+  """
+  def source_table_exists(table, env, version) do
+    with {:ok, table_name} <- build_table_name(table, env, version),
+         {:ok, physical_table} <- resolve_physical_table_name(table, env, version, table_name) do
+      {:ok, physical_table}
+    end
+  end
+
+  @doc """
   Imports rows into a logical table/environment/version.
 
   Returns `{:ok, row_count}` when successful.

@@ -4,6 +4,7 @@ defmodule Api2Promotion.Application do
   @impl true
   def start(_type, _args) do
     children = [
+      {Task.Supervisor, name: Api2Promotion.TaskSupervisor},
       {Plug.Cowboy, scheme: :http, plug: Api2Promotion.MCP.MCPRouter, options: [port: mcp_port()]}
     ]
 

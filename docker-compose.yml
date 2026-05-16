@@ -123,7 +123,6 @@ services:
     image: registry.gitlab.com/kairos0ne/canopus-api:latest
     container_name: api2_staging
     hostname: staging.local
-    entrypoint: ["/bin/sh", "-lc", "touch /tmp/setup_done && exec ./bin/dynamic start"]
     env_file:
       - .env.staging
     volumes:
@@ -133,13 +132,7 @@ services:
       NODE_NAME: staging@staging.local
       ERLANG_COOKIE: api2_cookie
       RELEASE_COOKIE: api2_cookie
-      POSTGRES_USER: "postgres"
-      POSTGRES_PASSWORD: "po5tgre5"
-      POSTGRES_HOST: "postgres_staging"
-      POSTGRES_PORT: "5432"
-      POSTGRES_DB: "canopus_staging"
       DATABASE_URL: postgres://postgres:po5tgre5@postgres_staging:5432/canopus_staging
-      POOL_SIZE: "10"
     depends_on:
       postgres_staging:
         condition: service_healthy
@@ -167,14 +160,8 @@ services:
       MIX_ENV: prod
       NODE_NAME: production@production.local
       ERLANG_COOKIE: api2_cookie
-      RELEASE_COOKIE: api2_cookie
-      POSTGRES_USER: "postgres"
-      POSTGRES_PASSWORD: "po5tgre5"
-      POSTGRES_HOST: "postgres_production"
-      POSTGRES_PORT: "5432"
-      POSTGRES_DB: "canopus_production"
+      RELEASE_COOKIE: api2_cookie                        
       DATABASE_URL: postgres://postgres:po5tgre5@postgres_production:5432/canopus_production
-      POOL_SIZE: "10"
     depends_on:
       postgres_production:
         condition: service_healthy

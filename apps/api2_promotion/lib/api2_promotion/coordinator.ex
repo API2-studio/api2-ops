@@ -6,7 +6,7 @@ defmodule Api2Promotion.Coordinator do
   require Logger
 
   alias Api2Core.{Repo, TableMeta}
-  alias Api2Promotion.{ChangeTracker, PostPromotion, RemoteSource, SchemaSync, Sync}
+  alias Api2Promotion.{CanopusRuntimeHooks, ChangeTracker, PostPromotion, RemoteSource, SchemaSync, Sync}
   alias Ecto.Adapters.SQL
   import Plug.Conn, only: [assign: 3]
 
@@ -20,17 +20,23 @@ defmodule Api2Promotion.Coordinator do
 
     with {:ok, resolved_remote_node} <- ensure_connected(remote_node),
          {:ok, tables} <- fetch_tables(resolved_remote_node, from_env, version, opts) do
+      ordered_tables = order_tables_by_dependencies(resolved_remote_node, tables, from_env, version)
+
       summary =
-        Enum.reduce(tables, %{succeeded: [], failed: []}, fn table, acc ->
+        Enum.reduce(ordered_tables, %{succeeded: [], failed: [], ignored: []}, fn table, acc ->
           case promote_table(resolved_remote_node, table, from_env, to_env, version, opts) do
             {:ok, row_count} ->
               record_promotion_change(table, from_env, to_env, version, row_count)
               Logger.info("Promoted table #{table} (#{row_count} rows)")
               %{acc | succeeded: [%{table: table, rows: row_count} | acc.succeeded]}
 
+            {:ignored, reason} ->
+              Logger.warning("Ignoring table #{table}: #{inspect(reason)}")
+              %{acc | ignored: [%{table: table, reason: safe_term(reason)} | acc.ignored]}
+
             {:error, reason} ->
               Logger.warning("Promotion failed for #{table}: #{inspect(reason)}")
-              %{acc | failed: [%{table: table, reason: reason} | acc.failed]}
+              %{acc | failed: [%{table: table, reason: safe_term(reason)} | acc.failed]}
           end
         end)
 
@@ -48,6 +54,39 @@ defmodule Api2Promotion.Coordinator do
         TableMeta.catalog_tables()
 
     {:ok, TableMeta.sanitize_table_names(from_version)}
+  end
+
+  @doc """
+  Runs on source node to return relation-based dependencies for logical tables.
+  """
+  def list_table_dependencies(tables) when is_list(tables) do
+    names =
+      tables
+      |> Enum.map(&to_string/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.uniq()
+
+    case names do
+      [] ->
+        {:ok, %{}}
+
+      _ ->
+        sql = "SELECT name, relations FROM tables WHERE name = ANY($1::text[])"
+
+        case SQL.query(Repo, sql, [names]) do
+          {:ok, %{rows: rows}} ->
+            deps =
+              rows
+              |> Enum.reduce(%{}, fn [name, relations], acc ->
+                Map.put(acc, name, relation_dependency_names(name, relations))
+              end)
+
+            {:ok, deps}
+
+          _ ->
+            {:ok, %{}}
+        end
+    end
   end
 
   defp fetch_tables(remote_node, from_env, version, opts) do
@@ -113,6 +152,121 @@ defmodule Api2Promotion.Coordinator do
         :error
     end
   end
+
+  defp order_tables_by_dependencies(remote_node, tables, from_env, version) do
+    names =
+      tables
+      |> Enum.map(&to_string/1)
+      |> Enum.uniq()
+
+    dep_map =
+      case :rpc.call(remote_node, __MODULE__, :list_table_dependencies, [names]) do
+        {:ok, map} when is_map(map) -> map
+        _ -> %{}
+      end
+
+    expanded_names =
+      names
+      |> maybe_include_dependency_tables(remote_node, dep_map, from_env, version)
+      |> Enum.uniq()
+
+    topo_sort_tables(expanded_names, dep_map)
+  end
+
+  defp maybe_include_dependency_tables(names, remote_node, dep_map, from_env, version) do
+    known = MapSet.new(names)
+
+    extras =
+      dep_map
+      |> Map.values()
+      |> List.flatten()
+      |> Enum.uniq()
+      |> Enum.reject(&MapSet.member?(known, &1))
+      |> Enum.filter(fn dep ->
+        case :rpc.call(remote_node, Sync, :source_table_exists, [dep, from_env, version]) do
+          {:ok, _} -> true
+          _ -> false
+        end
+      end)
+
+    names ++ extras
+  end
+
+  defp topo_sort_tables(tables, dep_map) do
+    table_set = MapSet.new(tables)
+
+    deps =
+      tables
+      |> Enum.reduce(%{}, fn table, acc ->
+        table_deps =
+          dep_map
+          |> Map.get(table, [])
+          |> Enum.filter(&MapSet.member?(table_set, &1))
+          |> Enum.uniq()
+
+        Map.put(acc, table, table_deps)
+      end)
+
+    order =
+      topo_sort_loop(
+        deps,
+        tables,
+        []
+      )
+
+    if length(order) == length(tables) do
+      order
+    else
+      tables
+    end
+  end
+
+  defp topo_sort_loop(deps, pending, acc) do
+    ready =
+      pending
+      |> Enum.filter(fn table ->
+        Map.get(deps, table, []) == []
+      end)
+
+    case ready do
+      [] ->
+        Enum.reverse(acc)
+
+      _ ->
+        remaining = pending -- ready
+
+        updated_deps =
+          deps
+          |> Enum.map(fn {table, table_deps} ->
+            {table, table_deps -- ready}
+          end)
+          |> Enum.into(%{})
+
+        topo_sort_loop(updated_deps, remaining, Enum.reverse(ready) ++ acc)
+    end
+  end
+
+  defp relation_dependency_names(owner_table, relations) do
+    relations
+    |> normalize_relations()
+    |> Enum.reduce([], fn rel, acc ->
+      table_meta = map_fetch_any(rel, ["table", :table])
+      refs_meta = map_fetch_any(rel, ["references_table", :references_table])
+      rel_owner_name = map_fetch_any(table_meta, ["name", :name])
+      ref_table_name = map_fetch_any(refs_meta, ["name", :name])
+
+      if rel_owner_name == owner_table and is_binary(ref_table_name) and ref_table_name != owner_table do
+        [ref_table_name | acc]
+      else
+        acc
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  defp normalize_relations(rels) when is_list(rels), do: Enum.filter(rels, &is_map/1)
+  defp normalize_relations(rels) when is_map(rels), do: [rels]
+  defp normalize_relations(_), do: []
 
   defp ensure_connected(remote_node) when is_atom(remote_node) do
     case Node.connect(remote_node) do
@@ -189,7 +343,14 @@ defmodule Api2Promotion.Coordinator do
     with :ok <- maybe_create_missing_target_table(remote_node, table, to_env, version, opts),
          :ok <- maybe_sync_schema(remote_node, table, from_env, to_env, version, opts),
          {:ok, data} <- fetch_export(remote_node, table, from_env, version, opts) do
-      Sync.import(data, table, to_env, version, log_undo: true, from_env: from_env)
+      case Sync.import(data, table, to_env, version, log_undo: true, from_env: from_env) do
+        {:ok, _row_count} = ok ->
+          _ = maybe_trigger_runtime_cache_refresh_after_import(table, to_env, opts)
+          ok
+
+        other ->
+          other
+      end
     end
   end
 
@@ -209,6 +370,12 @@ defmodule Api2Promotion.Coordinator do
           end
         end
       end
+    else
+      {:error, {:source_table_definition_missing, _} = reason} ->
+        {:ignored, reason}
+
+      other ->
+        other
     end
   end
 
@@ -218,7 +385,8 @@ defmodule Api2Promotion.Coordinator do
       to_env: to_string(to_env),
       version: to_string(version),
       succeeded: Enum.reverse(summary.succeeded),
-      failed: Enum.reverse(summary.failed)
+      failed: Enum.reverse(summary.failed),
+      ignored: Enum.reverse(summary.ignored)
     }
 
     result = maybe_run_post_promotion_hooks(base_result, opts)
@@ -340,7 +508,7 @@ defmodule Api2Promotion.Coordinator do
         {:error, :source_table_schema_missing}
 
       true ->
-        sanitized_schema =
+        filtered_schema =
           schema
           |> Enum.reject(fn column ->
             col_name =
@@ -350,6 +518,8 @@ defmodule Api2Promotion.Coordinator do
 
             col_name in base_managed_columns()
           end)
+
+        sanitized_schema = dedupe_schema_columns(filtered_schema, name)
 
         {:ok, %{"name" => name, "parent" => to_string(parent), "schema" => sanitized_schema}}
     end
@@ -371,6 +541,34 @@ defmodule Api2Promotion.Coordinator do
   defp normalize_column_name(name) when is_binary(name), do: String.downcase(name)
   defp normalize_column_name(name) when is_atom(name), do: name |> Atom.to_string() |> String.downcase()
   defp normalize_column_name(_), do: nil
+
+  defp dedupe_schema_columns(schema_columns, table_name) when is_list(schema_columns) do
+    {deduped_reversed, _seen, duplicate_names} =
+      Enum.reduce(schema_columns, {[], MapSet.new(), MapSet.new()}, fn column, {acc, seen, dups} ->
+        normalized_name =
+          column
+          |> map_fetch_any(["name", :name])
+          |> normalize_column_name()
+
+        if is_binary(normalized_name) and MapSet.member?(seen, normalized_name) do
+          {acc, seen, MapSet.put(dups, normalized_name)}
+        else
+          {[column | acc], MapSet.put(seen, normalized_name), dups}
+        end
+      end)
+
+    maybe_log_duplicate_schema_columns(table_name, duplicate_names)
+    Enum.reverse(deduped_reversed)
+  end
+
+  defp maybe_log_duplicate_schema_columns(table_name, duplicate_names) do
+    if MapSet.size(duplicate_names) == 0 do
+      :ok
+    else
+      names = duplicate_names |> MapSet.to_list() |> Enum.sort() |> Enum.join(", ")
+      Logger.warning("Dropping duplicate schema columns for #{table_name}: #{names}")
+    end
+  end
 
   defp fetch_target_admin_user_id(target_node) do
     sql = "SELECT id FROM users WHERE name = 'admin' ORDER BY inserted_at ASC LIMIT 1"
@@ -450,9 +648,14 @@ defmodule Api2Promotion.Coordinator do
       {:ok, table} ->
         _ = :rpc.call(target_node, GenServer, :cast, [Dynamic.SetPermissions, :refresh_permissions])
         _ = :rpc.call(target_node, GenServer, :cast, [Dynamic.TableCache, {:add_table, table}])
+        _ = run_runtime_hook_on_node(target_node, :refresh_tables_cache)
 
-        table_id = map_fetch_any(table, [:id, "id"])
-        _ = :rpc.call(target_node, GenServer, :cast, [Dynamic.SetSchemas, {:recompile_table_schema, table_id}])
+        _ = run_async(fn ->
+          _ =
+            :rpc.call(target_node, Dynamic.Utils, :remap_relations_ids, [
+              %{dry_run: false}
+            ])
+        end)
         recompile_relation_tables(target_node, source_table)
         :ok
 
@@ -472,12 +675,113 @@ defmodule Api2Promotion.Coordinator do
 
     Enum.each(relations, fn rel ->
       references_table = map_fetch_any(rel, [:references_table, "references_table"]) || %{}
-      table_id = map_fetch_any(references_table, [:id, "id"])
-
-      if is_binary(table_id) do
-        _ = :rpc.call(target_node, GenServer, :cast, [Dynamic.SetSchemas, {:recompile_table_schema, table_id}])
+      if is_binary(map_fetch_any(references_table, [:id, "id"])) do
+        _ = run_async(fn ->
+          _ =
+            :rpc.call(target_node, Dynamic.Utils, :remap_relations_ids, [
+              %{dry_run: false}
+            ])
+        end)
       end
     end)
+  end
+
+  defp maybe_trigger_runtime_cache_refresh_after_import(table, to_env, opts) do
+    hook =
+      case to_string(table) do
+        "tables" -> :refresh_tables_cache
+        "views" -> :refresh_views_cache
+        "endpoints" -> :refresh_endpoints_cache
+        "channels" -> :refresh_channels_cache
+        _ -> nil
+      end
+
+    if is_nil(hook) do
+      :ok
+    else
+      with {:ok, target_node} <- resolve_target_runtime_node(to_env, opts) do
+        run_runtime_hook_on_node(target_node, hook)
+      end
+    end
+  end
+
+  
+  defp run_runtime_hook_on_node(target_node, hook) do
+    context = %{rpc_node: target_node}
+
+    run_async(fn ->
+      _ = :rpc.call(target_node, __MODULE__, :repair_relation_ids, [])
+
+      case hook do
+        :refresh_tables_cache -> CanopusRuntimeHooks.refresh_tables_cache(context)
+        :refresh_views_cache -> CanopusRuntimeHooks.refresh_views_cache(context)
+        :refresh_endpoints_cache -> CanopusRuntimeHooks.refresh_endpoints_cache(context)
+        :refresh_channels_cache -> CanopusRuntimeHooks.refresh_channels_cache(context)
+        _ -> :ok
+      end
+    end)
+  end
+
+  defp run_async(fun) when is_function(fun, 0) do
+    case Process.whereis(Api2Promotion.TaskSupervisor) do
+      nil -> Task.start(fun)
+      _pid -> Task.Supervisor.start_child(Api2Promotion.TaskSupervisor, fun)
+    end
+
+    :ok
+  end
+
+  @doc """
+  Repairs stale relation table IDs in `tables.relations` by resolving IDs from table names.
+
+  This prevents runtime schema compilation crashes when relations point to deleted/recreated
+  table UUIDs but still contain valid table names.
+  """
+  def repair_relation_ids do
+    with {:ok, %{rows: rows}} <- SQL.query(Repo, "SELECT id::text, name, relations FROM tables", []) do
+      name_to_id =
+        rows
+        |> Enum.reduce(%{}, fn [id, name, _relations], acc ->
+          if is_binary(name) and is_binary(id), do: Map.put(acc, name, id), else: acc
+        end)
+
+      Enum.reduce(rows, {0, 0}, fn [table_id, table_name, relations], {changed_count, dropped_count} ->
+        normalized = normalize_relations(relations)
+        {repaired, dropped_for_table} = repair_relations_for_table(normalized, name_to_id)
+
+        if repaired == normalized do
+          {changed_count, dropped_count + dropped_for_table}
+        else
+          case SQL.query(Repo, "UPDATE tables SET relations = $1::jsonb WHERE id::text = $2", [Jason.encode!(repaired), table_id]) do
+            {:ok, _} ->
+              if dropped_for_table > 0 do
+                Logger.warning("Dropped #{dropped_for_table} invalid relation(s) while repairing table #{table_name || table_id}")
+              end
+
+              {changed_count + 1, dropped_count + dropped_for_table}
+
+            {:error, reason} ->
+              Logger.warning("Failed updating repaired relations for table #{table_id}: #{inspect(reason)}")
+              {changed_count, dropped_count}
+          end
+        end
+      end)
+      |> then(fn {changed_count, dropped_count} ->
+        if changed_count > 0 do
+          Logger.info("Repaired stale relation IDs in #{changed_count} table metadata row(s)")
+        end
+
+        if dropped_count > 0 do
+          Logger.warning("Dropped #{dropped_count} invalid relation metadata entr#{if dropped_count == 1, do: "y", else: "ies"}")
+        end
+
+        :ok
+      end)
+    else
+      {:error, reason} ->
+        Logger.warning("Failed scanning relation metadata for stale IDs: #{inspect(reason)}")
+        :ok
+    end
   end
 
   defp resolve_target_runtime_node(to_env, opts) do
@@ -530,6 +834,63 @@ defmodule Api2Promotion.Coordinator do
     end)
   end
 
+  defp repair_relations_for_table(relations, name_to_id) when is_list(relations) do
+    Enum.reduce(relations, {[], 0}, fn rel, {acc, dropped} ->
+      case repair_relation_entry(rel, name_to_id) do
+        nil -> {acc, dropped + 1}
+        repaired -> {[repaired | acc], dropped}
+      end
+    end)
+    |> then(fn {acc, dropped} -> {Enum.reverse(acc), dropped} end)
+  end
+
+  defp repair_relation_entry(rel, name_to_id) when is_map(rel) do
+    with {:ok, rel1} <- maybe_repair_relation_table_ref(rel, "table", name_to_id, required?: true),
+         {:ok, rel2} <- maybe_repair_relation_table_ref(rel1, "references_table", name_to_id, required?: true),
+         {:ok, rel3} <- maybe_repair_relation_table_ref(rel2, "through_table", name_to_id, required?: relation_requires_through_table?(rel2)) do
+      rel3
+    else
+      :drop -> nil
+    end
+  end
+
+  defp repair_relation_entry(_rel, _name_to_id), do: nil
+
+  defp maybe_repair_relation_table_ref(rel, key, name_to_id, opts) do
+    required? = Keyword.get(opts, :required?, false)
+
+    case Map.get(rel, key) do
+      %{} = table_meta ->
+        name = map_fetch_any(table_meta, ["name", :name])
+        id = map_fetch_any(table_meta, ["id", :id])
+        resolved_id = if is_binary(name), do: Map.get(name_to_id, name), else: nil
+
+        cond do
+          not is_binary(name) or name == "" ->
+            if required?, do: :drop, else: {:ok, rel}
+
+          is_binary(resolved_id) and resolved_id != id ->
+            {:ok, Map.put(rel, key, Map.put(table_meta, "id", resolved_id))}
+
+          is_binary(resolved_id) ->
+            {:ok, rel}
+
+          true ->
+            :drop
+        end
+
+      _ ->
+        if required?, do: :drop, else: {:ok, rel}
+    end
+  end
+
+  defp relation_requires_through_table?(rel) when is_map(rel) do
+    case map_fetch_any(rel, ["relation_type", :relation_type]) do
+      "many-to-many" -> true
+      _ -> false
+    end
+  end
+
   defp normalize_uuid(id) when is_binary(id) do
     case Ecto.UUID.cast(id) do
       {:ok, uuid} ->
@@ -544,6 +905,19 @@ defmodule Api2Promotion.Coordinator do
   end
 
   defp normalize_uuid(_), do: nil
+
+  defp safe_term(%_{} = value), do: value |> Map.from_struct() |> safe_term()
+  defp safe_term(value) when is_tuple(value), do: value |> Tuple.to_list() |> Enum.map(&safe_term/1)
+  defp safe_term(value) when is_list(value), do: Enum.map(value, &safe_term/1)
+  defp safe_term(value) when is_atom(value), do: Atom.to_string(value)
+
+  defp safe_term(value) when is_map(value) do
+    value
+    |> Enum.map(fn {k, v} -> {safe_term(k), safe_term(v)} end)
+    |> Enum.into(%{})
+  end
+
+  defp safe_term(value), do: value
 
   defp record_promotion_change(table, from_env, to_env, version, row_count) do
     _ =

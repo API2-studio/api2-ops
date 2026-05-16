@@ -120,6 +120,7 @@ defmodule Api2Web.SyncController do
 
   defp wrap({:ok, payload}), do: %{ok: true, result: payload}
   defp wrap({:error, payload}), do: %{ok: false, error: payload}
+  defp wrap(other), do: %{ok: false, error: %{unexpected_response: inspect(other)}}
 
   defp required!(params, key) do
     case Map.get(params, key) do

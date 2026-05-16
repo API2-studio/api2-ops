@@ -68,19 +68,31 @@ defmodule Api2Promotion.PostPromotion do
 
   @doc false
   def actions_for_tables(tables) do
-    tables
-    |> Enum.reduce(MapSet.new(), fn table, acc ->
-      deps =
-        case table do
-          "tables" -> [:rebuild_tables, :recompile_table_view_schemas]
-          "views" -> [:rebuild_views, :recompile_table_view_schemas]
-          "endpoints" -> [:rebuild_endpoints]
-          "channels" -> [:rebuild_channels]
-          _ -> []
-        end
+    mapped =
+      tables
+      |> Enum.reduce(MapSet.new(), fn table, acc ->
+        deps =
+          case table do
+            "tables" -> [:rebuild_tables, :recompile_table_view_schemas]
+            "views" -> [:rebuild_views, :recompile_table_view_schemas]
+            "endpoints" -> [:rebuild_endpoints]
+            "channels" -> [:rebuild_channels]
+            _ -> []
+          end
 
-      Enum.reduce(deps, acc, &MapSet.put(&2, &1))
-    end)
+        Enum.reduce(deps, acc, &MapSet.put(&2, &1))
+      end)
+
+    mapped =
+      if tables == [] do
+        mapped
+      else
+        # Always report a schema recompile callback when promotion touched tables,
+        # even if table names are not one of the static metadata tables.
+        MapSet.put(mapped, :recompile_table_view_schemas)
+      end
+
+    mapped
     |> MapSet.to_list()
     |> Enum.sort()
   end

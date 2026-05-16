@@ -3,6 +3,8 @@ defmodule Api2Promotion.Sync do
   Handles data export/import for promotion.
   """
 
+  require Logger
+
   alias Api2Core.{PromotionLog, Repo}
   alias Ecto.Adapters.SQL
 
@@ -53,18 +55,25 @@ defmodule Api2Promotion.Sync do
         maybe_log_undo_snapshot(physical_table, table, env, version, opts)
 
         Enum.reduce_while(aligned_rows, 0, fn row, count ->
-          remapped_row =
-            row
-            |> remap_primary_id_for_existing_record(table, aligned_columns)
-            |> then(&remap_relation_ids(table, aligned_columns, &1))
+          primary_remapped_row =
+            remap_primary_id_for_existing_record(row, table, aligned_columns)
 
-          case upsert_row(physical_table, aligned_columns, remapped_row) do
-            :ok ->
-              maybe_cache_entity_id_mapping(table, aligned_columns, row, remapped_row)
-              maybe_sync_record_and_document_meta(table, aligned_columns, remapped_row)
-              {:cont, count + 1}
+          case remap_relation_ids(table, aligned_columns, primary_remapped_row) do
+            {:ok, remapped_row} ->
+              normalized_row = maybe_normalize_tables_metadata_row(table, aligned_columns, remapped_row)
 
-            {:error, reason} -> Repo.rollback(reason)
+              case upsert_row(physical_table, aligned_columns, normalized_row) do
+                :ok ->
+                  maybe_cache_entity_id_mapping(table, aligned_columns, row, normalized_row)
+                  maybe_sync_record_and_document_meta(table, aligned_columns, normalized_row)
+                  {:cont, count + 1}
+
+                {:error, reason} ->
+                  Repo.rollback(reason)
+              end
+
+            {:error, reason} ->
+              Repo.rollback(reason)
           end
         end)
       end)
@@ -280,27 +289,65 @@ defmodule Api2Promotion.Sync do
   defp remap_relation_ids(table, columns, row) do
     case safe_table_name(table) do
       nil ->
-        row
+        {:ok, row}
 
       table_name ->
         fk_targets = relation_fk_targets(table_name)
 
-        columns
-        |> Enum.with_index()
-        |> Enum.reduce(row, fn {col, idx}, acc ->
+        Enum.reduce_while(Enum.with_index(columns), {:ok, row}, fn {col, idx}, {:ok, acc} ->
           case Map.get(fk_targets, col) do
             nil ->
-              acc
+              {:cont, {:ok, acc}}
 
             target_table ->
               source_id = Enum.at(acc, idx)
 
-              case lookup_id_mapping(target_table, source_id) do
-                nil -> acc
-                mapped_id -> List.replace_at(acc, idx, mapped_id)
+              case resolve_fk_target_id(target_table, source_id) do
+                {:ok, nil} ->
+                  {:cont, {:ok, acc}}
+
+                {:ok, mapped_id} ->
+                  {:cont, {:ok, List.replace_at(acc, idx, mapped_id)}}
+
+                {:error, :unresolved} ->
+                  {:halt,
+                   {:error,
+                    {:unresolved_foreign_key_mapping,
+                     %{
+                       table: table_name,
+                       fk_column: col,
+                       target_table: target_table,
+                       source_id: source_id
+                     }}}}
               end
           end
         end)
+    end
+  end
+
+  defp resolve_fk_target_id(_target_table, nil), do: {:ok, nil}
+
+  defp resolve_fk_target_id(target_table, source_id) do
+    case lookup_id_mapping(target_table, source_id) do
+      mapped_id when not is_nil(mapped_id) ->
+        {:ok, mapped_id}
+
+      nil ->
+        if target_id_exists?(target_table, source_id) do
+          {:ok, source_id}
+        else
+          {:error, :unresolved}
+        end
+    end
+  end
+
+  defp target_id_exists?(table, id) do
+    sql = "SELECT 1 FROM #{quote_identifier(table)} WHERE id = $1 LIMIT 1"
+
+    case SQL.query(Repo, sql, [id]) do
+      {:ok, %{rows: [[1]]}} -> true
+      {:ok, _} -> false
+      {:error, _} -> false
     end
   end
 
@@ -459,6 +506,91 @@ defmodule Api2Promotion.Sync do
   defp safe_table_name(value) when is_atom(value), do: Atom.to_string(value)
   defp safe_table_name(_), do: nil
 
+  defp maybe_normalize_tables_metadata_row(table, columns, row) do
+    if safe_table_name(table) == "tables" do
+      name = column_value(columns, row, "name")
+      relations = column_value(columns, row, "relations")
+
+      case Enum.find_index(columns, &(&1 == "relations")) do
+        nil ->
+          row
+
+        rel_idx ->
+          relation_rows = normalize_relations(relations)
+          name_to_id = tables_name_to_id_map()
+          {normalized_relations, dropped_count} = normalize_relation_metadata(relation_rows, name_to_id)
+
+          if dropped_count > 0 and is_binary(name) do
+            Logger.warning("Dropped #{dropped_count} invalid relation entr#{if dropped_count == 1, do: "y", else: "ies"} while importing tables row #{name}")
+          end
+
+          List.replace_at(row, rel_idx, normalized_relations)
+      end
+    else
+      row
+    end
+  end
+
+  defp tables_name_to_id_map do
+    case SQL.query(Repo, "SELECT name, id::text FROM tables WHERE name IS NOT NULL", []) do
+      {:ok, %{rows: rows}} ->
+        Enum.reduce(rows, %{}, fn [name, id], acc ->
+          if is_binary(name) and is_binary(id), do: Map.put(acc, name, id), else: acc
+        end)
+
+      _ ->
+        %{}
+    end
+  end
+
+  defp normalize_relation_metadata(relations, name_to_id) when is_list(relations) do
+    Enum.reduce(relations, {[], 0}, fn rel, {acc, dropped} ->
+      case normalize_relation_entry(rel, name_to_id) do
+        nil -> {acc, dropped + 1}
+        value -> {[value | acc], dropped}
+      end
+    end)
+    |> then(fn {acc, dropped} -> {Enum.reverse(acc), dropped} end)
+  end
+
+  defp normalize_relation_entry(rel, name_to_id) when is_map(rel) do
+    with {:ok, rel1} <- normalize_relation_side(rel, "table", name_to_id, true),
+         {:ok, rel2} <- normalize_relation_side(rel1, "references_table", name_to_id, true),
+         {:ok, rel3} <- normalize_relation_side(rel2, "through_table", name_to_id, relation_requires_through_table?(rel2)) do
+      rel3
+    else
+      :drop -> nil
+    end
+  end
+
+  defp normalize_relation_entry(_rel, _name_to_id), do: nil
+
+  defp normalize_relation_side(rel, key, name_to_id, required?) do
+    case map_get(rel, key) do
+      %{} = side ->
+        side_name = map_get(side, "name")
+        resolved_id = if is_binary(side_name), do: Map.get(name_to_id, side_name), else: nil
+
+        cond do
+          not is_binary(side_name) or side_name == "" ->
+            if required?, do: :drop, else: {:ok, rel}
+
+          is_binary(resolved_id) ->
+            {:ok, Map.put(rel, key, Map.put(side, "id", resolved_id))}
+
+          true ->
+            :drop
+        end
+
+      _ ->
+        if required?, do: :drop, else: {:ok, rel}
+    end
+  end
+
+  defp relation_requires_through_table?(rel) when is_map(rel) do
+    map_get(rel, "relation_type") == "many-to-many"
+  end
+
   defp fetch_table_meta(table_name) do
     sql = "SELECT id, acl_default FROM tables WHERE name = $1 LIMIT 1"
 
@@ -519,7 +651,7 @@ defmodule Api2Promotion.Sync do
   defp sanitize_json_value(%Decimal{} = d), do: Decimal.to_string(d)
 
   defp sanitize_json_value(value) when is_binary(value) do
-    case Ecto.UUID.load(value) do
+    case Ecto.UUID.cast(value) do
       {:ok, uuid} ->
         uuid
 

@@ -2,6 +2,12 @@
 
 `api2_umbrella` is a multi-app Elixir project for promoting data between instances/environments.
 
+NOTE: This application requires a secrets folder at root with a folder inside that called licenses, which contains the public key for license verification.
+
+In order to run this application, you will need to obtain license keys from the API2 and place the public key in `secrets/licenses/public_key.b64`. Additionally, you will need to set the `API2_LICENSE_KEY` environment variable to a valid license token. Without these steps, the application will not function properly or start at all.
+
+## Overview
+
 The intended model is:
 - Source instance exports versioned table data.
 - Destination instance imports the data with upsert semantics.
